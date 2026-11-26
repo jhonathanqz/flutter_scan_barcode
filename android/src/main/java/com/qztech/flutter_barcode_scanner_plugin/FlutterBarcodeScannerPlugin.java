@@ -1,228 +1,107 @@
 package com.qztech.flutter_barcode_scanner_plugin;
 
-// import androidx.annotation.NonNull;
-
-// import io.flutter.embedding.engine.plugins.FlutterPlugin;
-// import io.flutter.plugin.common.MethodCall;
-// import io.flutter.plugin.common.MethodChannel;
-// import io.flutter.plugin.common.MethodChannel.MethodCallHandler;
-// import io.flutter.plugin.common.MethodChannel.Result;
-
-
 import android.app.Activity;
-import android.app.Application;
 import android.content.Intent;
-import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
-import androidx.lifecycle.DefaultLifecycleObserver;
-import androidx.lifecycle.Lifecycle;
-import androidx.lifecycle.LifecycleOwner;
-
-import com.google.android.gms.common.api.CommonStatusCodes;
-import com.google.android.gms.vision.barcode.Barcode;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import java.util.Map;
-
-import io.flutter.embedding.android.FlutterActivity;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.embedding.engine.plugins.activity.ActivityAware;
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding;
-import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.EventChannel;
+import io.flutter.plugin.common.EventChannel.StreamHandler;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler;
 import io.flutter.plugin.common.MethodChannel.Result;
-import io.flutter.plugin.common.PluginRegistry;
 import io.flutter.plugin.common.PluginRegistry.ActivityResultListener;
-import io.flutter.plugin.common.EventChannel.StreamHandler;
-import io.flutter.embedding.engine.plugins.lifecycle.FlutterLifecycleAdapter;
 
+/**
+ * Flutter plugin entry point for flutter_scan_barcode on Android.
+ *
+ * <p>Single scans are delivered through the {@code scanBarcode} method call result. Continuous
+ * scans are delivered through the {@code flutter_barcode_scanner_receiver} event channel; the
+ * value {@link #CANCEL_VALUE} is emitted when the scanner screen is closed.
+ */
+public class FlutterBarcodeScannerPlugin
+        implements FlutterPlugin, MethodCallHandler, ActivityResultListener, StreamHandler, ActivityAware {
 
-/** FlutterBarcodeScannerPlugin */
-public class FlutterBarcodeScannerPlugin implements FlutterPlugin, MethodCallHandler, ActivityResultListener, StreamHandler, ActivityAware {
-  
-    private static final String CHANNEL = "flutter_barcode_scanner";
+    private static final String TAG = "FlutterBarcodeScanner";
 
-    private static FlutterActivity activity;
-    private static Result pendingResult;
-    private Map<String, Object> arguments;
+    static final String METHOD_CHANNEL = "flutter_barcode_scanner";
+    static final String EVENT_CHANNEL = "flutter_barcode_scanner_receiver";
 
-    private static final String TAG = FlutterBarcodeScannerPlugin.class.getSimpleName();
+    /** Value returned / emitted when the user closes the scanner without a result. */
+    public static final String CANCEL_VALUE = "-1";
+
+    static final String ERROR_NO_ACTIVITY = "NO_ACTIVITY";
+    static final String ERROR_ALREADY_ACTIVE = "ALREADY_ACTIVE";
+    static final String ERROR_PERMISSION_DENIED = "PERMISSION_DENIED";
+    static final String ERROR_CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE";
+    static final String ERROR_INVALID_ARGUMENTS = "INVALID_ARGUMENTS";
+    static final String ERROR_SCAN_FAILED = "SCAN_FAILED";
+
+    static final String DEFAULT_LINE_COLOR = "#DC143C";
+    static final String DEFAULT_CANCEL_TEXT = "Cancel";
+
     private static final int RC_BARCODE_CAPTURE = 9001;
-    public static String lineColor = "";
-    public static boolean isShowFlashIcon = false;
-    public static boolean isContinuousScan = false;
-    static EventChannel.EventSink barcodeStream;
-    private EventChannel eventChannel;
 
-    /**
-     * V2 embedding
-     *
-     * @param activity
-     * @param registrar
-     */
+    @Nullable
+    private static Handler mainHandler;
+
+    /** Event sink for continuous scans. Only touched on the main thread. */
+    @Nullable
+    private static EventChannel.EventSink barcodeStream;
+
+    @Nullable
     private MethodChannel channel;
-    private FlutterPluginBinding pluginBinding;
+    @Nullable
+    private EventChannel eventChannel;
+    @Nullable
     private ActivityPluginBinding activityBinding;
-    private Application applicationContext;
-    // This is null when not using v2 embedding;
-    private Lifecycle lifecycle;
-    private LifeCycleObserver observer;
+    @Nullable
+    private Result pendingResult;
 
-    public FlutterBarcodeScannerPlugin() {
-    }
+    // ---------------------------------------------------------------------------------------------
+    // FlutterPlugin
+    // ---------------------------------------------------------------------------------------------
 
-    private FlutterBarcodeScannerPlugin(FlutterActivity activity, final PluginRegistry.Registrar registrar) {
-        FlutterBarcodeScannerPlugin.activity = activity;
-    }
-
-    /**
-     * Plugin registration.
-     */
-    public static void registerWith(final PluginRegistry.Registrar registrar) {
-        if (registrar.activity() == null) {
-            return;
-        }
-        Activity activity = registrar.activity();
-        Application applicationContext = null;
-        if (registrar.context() != null) {
-            applicationContext = (Application) (registrar.context().getApplicationContext());
-        }
-        FlutterBarcodeScannerPlugin instance = new FlutterBarcodeScannerPlugin((FlutterActivity) registrar.activity(), registrar);
-        instance.createPluginSetup(registrar.messenger(), applicationContext, activity, registrar, null);
+    @Override
+    public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
+        channel = new MethodChannel(binding.getBinaryMessenger(), METHOD_CHANNEL);
+        channel.setMethodCallHandler(this);
+        eventChannel = new EventChannel(binding.getBinaryMessenger(), EVENT_CHANNEL);
+        eventChannel.setStreamHandler(this);
     }
 
     @Override
-    public void onMethodCall(@NonNull MethodCall call, @NonNull Result result) {
-        try {
-            pendingResult = result;
-
-            if (call.method.equals("scanBarcode")) {
-                if (!(call.arguments instanceof Map)) {
-                    throw new IllegalArgumentException("Plugin not passing a map as parameter: " + call.arguments);
-                }
-                arguments = (Map<String, Object>) call.arguments;
-                lineColor = (String) arguments.get("lineColor");
-                isShowFlashIcon = (boolean) arguments.get("isShowFlashIcon");
-                if (null == lineColor || lineColor.equalsIgnoreCase("")) {
-                    lineColor = "#DC143C";
-                }
-                if (null != arguments.get("scanMode")) {
-                    if ((int) arguments.get("scanMode") == BarcodeCaptureActivity.SCAN_MODE_ENUM.DEFAULT.ordinal()) {
-                        BarcodeCaptureActivity.SCAN_MODE = BarcodeCaptureActivity.SCAN_MODE_ENUM.QR.ordinal();
-                    } else {
-                        BarcodeCaptureActivity.SCAN_MODE = (int) arguments.get("scanMode");
-                    }
-                } else {
-                    BarcodeCaptureActivity.SCAN_MODE = BarcodeCaptureActivity.SCAN_MODE_ENUM.QR.ordinal();
-                }
-
-                isContinuousScan = (boolean) arguments.get("isContinuousScan");
-
-                startBarcodeScannerActivityView((String) arguments.get("cancelButtonText"), isContinuousScan);
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "onMethodCall: " + e.getLocalizedMessage());
+    public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
+        if (channel != null) {
+            channel.setMethodCallHandler(null);
+            channel = null;
         }
+        if (eventChannel != null) {
+            eventChannel.setStreamHandler(null);
+            eventChannel = null;
+        }
+        barcodeStream = null;
     }
 
-    private void startBarcodeScannerActivityView(String buttonText, boolean isContinuousScan) {
-        try {
-            Intent intent = new Intent(activity, BarcodeCaptureActivity.class).putExtra("cancelButtonText", buttonText);
-            if (isContinuousScan) {
-                activity.startActivity(intent);
-            } else {
-                activity.startActivityForResult(intent, RC_BARCODE_CAPTURE);
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "startView: " + e.getLocalizedMessage());
-        }
-    }
-
-
-    /**
-     * Get the barcode scanning results in onActivityResult
-     *
-     * @param requestCode
-     * @param resultCode
-     * @param data
-     * @return
-     */
-    @Override
-    public boolean onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == RC_BARCODE_CAPTURE) {
-            if (resultCode == CommonStatusCodes.SUCCESS) {
-                if (data != null) {
-                    try {
-                        Barcode barcode = data.getParcelableExtra(BarcodeCaptureActivity.BarcodeObject);
-                        String barcodeResult = barcode.rawValue;
-                        pendingResult.success(barcodeResult);
-                    } catch (Exception e) {
-                        pendingResult.success("-1");
-                    }
-                } else {
-                    pendingResult.success("-1");
-                }
-                pendingResult = null;
-                arguments = null;
-                return true;
-            } else {
-                pendingResult.success("-1");
-            }
-        }
-        return false;
-    }
-
+    // ---------------------------------------------------------------------------------------------
+    // ActivityAware
+    // ---------------------------------------------------------------------------------------------
 
     @Override
-    public void onListen(Object o, EventChannel.EventSink eventSink) {
-        try {
-            barcodeStream = eventSink;
-        } catch (Exception e) {
-        }
-    }
-
-    @Override
-    public void onCancel(Object o) {
-        try {
-            barcodeStream = null;
-        } catch (Exception e) {
-
-        }
-    }
-
-    /**
-     * Continuous receive barcode
-     *
-     * @param barcode
-     */
-    public static void onBarcodeScanReceiver(final Barcode barcode) {
-        try {
-            if (barcode != null && !barcode.displayValue.isEmpty()) {
-                activity.runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        barcodeStream.success(barcode.rawValue);
-                    }
-                });
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "onBarcodeScanReceiver: " + e.getLocalizedMessage());
-        }
-    }
-
-    @Override
-    public void onAttachedToEngine(FlutterPluginBinding binding) {
-        pluginBinding = binding;
-    }
-
-    @Override
-    public void onDetachedFromEngine(FlutterPluginBinding binding) {
-        pluginBinding = null;
+    public void onAttachedToActivity(@NonNull ActivityPluginBinding binding) {
+        activityBinding = binding;
+        binding.addActivityResultListener(this);
     }
 
     @Override
@@ -231,153 +110,180 @@ public class FlutterBarcodeScannerPlugin implements FlutterPlugin, MethodCallHan
     }
 
     @Override
-    public void onReattachedToActivityForConfigChanges(ActivityPluginBinding binding) {
+    public void onReattachedToActivityForConfigChanges(@NonNull ActivityPluginBinding binding) {
         onAttachedToActivity(binding);
-    }
-
-    /**
-     * Setup method
-     * Created after Embedding V2 API release
-     *
-     * @param messenger
-     * @param applicationContext
-     * @param activity
-     * @param registrar
-     * @param activityBinding
-     */
-    private void createPluginSetup(
-            final BinaryMessenger messenger,
-            final Application applicationContext,
-            final Activity activity,
-            final PluginRegistry.Registrar registrar,
-            final ActivityPluginBinding activityBinding) {
-
-
-        this.activity = (FlutterActivity) activity;
-        eventChannel =
-                new EventChannel(messenger, "flutter_barcode_scanner_receiver");
-        eventChannel.setStreamHandler(this);
-
-
-        this.applicationContext = applicationContext;
-        channel = new MethodChannel(messenger, CHANNEL);
-        channel.setMethodCallHandler(this);
-        if (registrar != null) {
-            // V1 embedding setup for activity listeners.
-            observer = new LifeCycleObserver(activity);
-            applicationContext.registerActivityLifecycleCallbacks(
-                    observer); // Use getApplicationContext() to avoid casting failures.
-            registrar.addActivityResultListener(this);
-        } else {
-            // V2 embedding setup for activity listeners.
-            activityBinding.addActivityResultListener(this);
-            lifecycle = FlutterLifecycleAdapter.getActivityLifecycle(activityBinding);
-            observer = new LifeCycleObserver(activity);
-            lifecycle.addObserver(observer);
-        }
-    }
-
-    @Override
-    public void onAttachedToActivity(ActivityPluginBinding binding) {
-        activityBinding = binding;
-        createPluginSetup(
-                pluginBinding.getBinaryMessenger(),
-                (Application) pluginBinding.getApplicationContext(),
-                activityBinding.getActivity(),
-                null,
-                activityBinding);
     }
 
     @Override
     public void onDetachedFromActivity() {
-        clearPluginSetup();
+        if (activityBinding != null) {
+            activityBinding.removeActivityResultListener(this);
+            activityBinding = null;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // MethodCallHandler
+    // ---------------------------------------------------------------------------------------------
+
+    @Override
+    public void onMethodCall(@NonNull MethodCall call, @NonNull Result result) {
+        if (!"scanBarcode".equals(call.method)) {
+            result.notImplemented();
+            return;
+        }
+        if (!(call.arguments instanceof Map)) {
+            result.error(ERROR_INVALID_ARGUMENTS, "Expected a map of arguments, got: " + call.arguments, null);
+            return;
+        }
+        Activity activity = activityBinding != null ? activityBinding.getActivity() : null;
+        if (activity == null) {
+            result.error(ERROR_NO_ACTIVITY, "flutter_scan_barcode requires a foreground activity.", null);
+            return;
+        }
+
+        Map<?, ?> args = (Map<?, ?>) call.arguments;
+        boolean isContinuousScan = getBoolean(args, "isContinuousScan", false);
+
+        if (!isContinuousScan && pendingResult != null) {
+            result.error(ERROR_ALREADY_ACTIVE, "A barcode scan is already in progress.", null);
+            return;
+        }
+
+        Intent intent = new Intent(activity, BarcodeCaptureActivity.class)
+                .putExtra(BarcodeCaptureActivity.EXTRA_CANCEL_TEXT,
+                        nonEmpty(getString(args, "cancelButtonText"), DEFAULT_CANCEL_TEXT))
+                .putExtra(BarcodeCaptureActivity.EXTRA_LINE_COLOR,
+                        nonEmpty(getString(args, "lineColor"), DEFAULT_LINE_COLOR))
+                .putExtra(BarcodeCaptureActivity.EXTRA_SHOW_FLASH, getBoolean(args, "isShowFlashIcon", false))
+                .putExtra(BarcodeCaptureActivity.EXTRA_SCAN_MODE, normalizeScanMode(args.get("scanMode")))
+                .putExtra(BarcodeCaptureActivity.EXTRA_CONTINUOUS, isContinuousScan);
+
+        try {
+            if (isContinuousScan) {
+                activity.startActivity(intent);
+                // Results are delivered through the event channel.
+                result.success(null);
+            } else {
+                pendingResult = result;
+                activity.startActivityForResult(intent, RC_BARCODE_CAPTURE);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Unable to start the scanner activity", e);
+            pendingResult = null;
+            result.error(ERROR_SCAN_FAILED, "Unable to start the scanner: " + e.getMessage(), null);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // ActivityResultListener
+    // ---------------------------------------------------------------------------------------------
+
+    @Override
+    public boolean onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        if (requestCode != RC_BARCODE_CAPTURE) {
+            return false;
+        }
+        Result result = pendingResult;
+        pendingResult = null;
+        if (result == null) {
+            return true;
+        }
+
+        if (resultCode == Activity.RESULT_OK) {
+            String value = data != null ? data.getStringExtra(BarcodeCaptureActivity.EXTRA_BARCODE) : null;
+            result.success(value != null ? value : CANCEL_VALUE);
+        } else if (resultCode == BarcodeCaptureActivity.RESULT_PERMISSION_DENIED) {
+            result.error(ERROR_PERMISSION_DENIED, "Camera permission was denied.", null);
+        } else if (resultCode == BarcodeCaptureActivity.RESULT_CAMERA_UNAVAILABLE) {
+            result.error(ERROR_CAMERA_UNAVAILABLE, "The camera could not be started.", null);
+        } else {
+            result.success(CANCEL_VALUE);
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // StreamHandler
+    // ---------------------------------------------------------------------------------------------
+
+    @Override
+    public void onListen(Object arguments, EventChannel.EventSink events) {
+        barcodeStream = events;
+    }
+
+    @Override
+    public void onCancel(Object arguments) {
+        barcodeStream = null;
     }
 
     /**
-     * Clear plugin setup
+     * Delivers a value to the continuous-scan stream. Safe to call from any thread and when nobody
+     * is listening.
      */
-    private void clearPluginSetup() {
-        activity = null;
-        activityBinding.removeActivityResultListener(this);
-        activityBinding = null;
-        lifecycle.removeObserver(observer);
-        lifecycle = null;
-        channel.setMethodCallHandler(null);
-        eventChannel.setStreamHandler(null);
-        channel = null;
-        applicationContext.unregisterActivityLifecycleCallbacks(observer);
-        applicationContext = null;
+    static void onBarcodeScanReceiver(@Nullable final String value) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        postToMain(new Runnable() {
+            @Override
+            public void run() {
+                EventChannel.EventSink sink = barcodeStream;
+                if (sink != null) {
+                    sink.success(value);
+                }
+            }
+        });
     }
 
-    /**
-     * Activity lifecycle observer
-     */
-    private class LifeCycleObserver
-            implements Application.ActivityLifecycleCallbacks, DefaultLifecycleObserver {
-        private final Activity thisActivity;
+    /** Delivers an error to the continuous-scan stream. Safe to call from any thread. */
+    static void onBarcodeScanError(final String code, final String message) {
+        postToMain(new Runnable() {
+            @Override
+            public void run() {
+                EventChannel.EventSink sink = barcodeStream;
+                if (sink != null) {
+                    sink.error(code, message, null);
+                }
+            }
+        });
+    }
 
-        LifeCycleObserver(Activity activity) {
-            this.thisActivity = activity;
+    private static void postToMain(Runnable runnable) {
+        if (mainHandler == null) {
+            mainHandler = new Handler(Looper.getMainLooper());
         }
+        mainHandler.post(runnable);
+    }
 
-        @Override
-        public void onCreate(@NonNull LifecycleOwner owner) {
-        }
+    // ---------------------------------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------------------------------
 
-        @Override
-        public void onStart(@NonNull LifecycleOwner owner) {
-        }
-
-        @Override
-        public void onResume(@NonNull LifecycleOwner owner) {
-        }
-
-        @Override
-        public void onPause(@NonNull LifecycleOwner owner) {
-        }
-
-        @Override
-        public void onStop(@NonNull LifecycleOwner owner) {
-            onActivityStopped(thisActivity);
-        }
-
-        @Override
-        public void onDestroy(@NonNull LifecycleOwner owner) {
-            onActivityDestroyed(thisActivity);
-        }
-
-        @Override
-        public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-        }
-
-        @Override
-        public void onActivityStarted(Activity activity) {
-        }
-
-        @Override
-        public void onActivityResumed(Activity activity) {
-        }
-
-        @Override
-        public void onActivityPaused(Activity activity) {
-        }
-
-        @Override
-        public void onActivitySaveInstanceState(Activity activity, Bundle outState) {
-        }
-
-        @Override
-        public void onActivityDestroyed(Activity activity) {
-            if (thisActivity == activity && activity.getApplicationContext() != null) {
-                ((Application) activity.getApplicationContext())
-                        .unregisterActivityLifecycleCallbacks(
-                                this);
+    @VisibleForTesting
+    static int normalizeScanMode(@Nullable Object value) {
+        if (value instanceof Number) {
+            int mode = ((Number) value).intValue();
+            if (mode == BarcodeCaptureActivity.SCAN_MODE_ENUM.BARCODE.ordinal()) {
+                return mode;
             }
         }
+        // QR and DEFAULT (and anything unknown) use the square QR overlay.
+        return BarcodeCaptureActivity.SCAN_MODE_ENUM.QR.ordinal();
+    }
 
-        @Override
-        public void onActivityStopped(Activity activity) {
+    @Nullable
+    private static String getString(Map<?, ?> args, String key) {
+        Object value = args.get(key);
+        return value instanceof String ? (String) value : null;
+    }
 
-        }
+    private static boolean getBoolean(Map<?, ?> args, String key, boolean fallback) {
+        Object value = args.get(key);
+        return value instanceof Boolean ? (Boolean) value : fallback;
+    }
+
+    private static String nonEmpty(@Nullable String value, String fallback) {
+        return value == null || value.trim().isEmpty() ? fallback : value;
     }
 }

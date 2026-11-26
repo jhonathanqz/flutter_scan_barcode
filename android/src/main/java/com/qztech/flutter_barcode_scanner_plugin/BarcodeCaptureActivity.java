@@ -25,17 +25,9 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.hardware.Camera;
-import android.os.Build;
 import android.os.Bundle;
-
-import androidx.annotation.NonNull;
-
-import com.google.android.material.snackbar.Snackbar;
-
-import androidx.core.app.ActivityCompat;
-import androidx.appcompat.app.AppCompatActivity;
-
 import android.util.Log;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
@@ -45,34 +37,53 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.Toast;
 
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
-import com.qztech.flutter_barcode_scanner_plugin.camera.CameraSource;
-import com.qztech.flutter_barcode_scanner_plugin.camera.CameraSourcePreview;
-import com.qztech.flutter_barcode_scanner_plugin.camera.GraphicOverlay;
 import com.google.android.gms.common.ConnectionResult;
 import com.google.android.gms.common.GoogleApiAvailability;
-import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.vision.MultiProcessor;
 import com.google.android.gms.vision.barcode.Barcode;
 import com.google.android.gms.vision.barcode.BarcodeDetector;
+import com.google.android.material.snackbar.Snackbar;
+import com.qztech.flutter_barcode_scanner_plugin.camera.CameraSource;
+import com.qztech.flutter_barcode_scanner_plugin.camera.CameraSourcePreview;
+import com.qztech.flutter_barcode_scanner_plugin.camera.GraphicOverlay;
 
 import java.io.IOException;
 
 /**
- * Activity for the multi-tracker app.  This app detects barcodes and displays the value with the
- * rear facing camera. During detection overlay graphics are drawn to indicate the position,
- * size, and ID of each barcode.
+ * Full screen scanner. Detects barcodes with the rear facing camera and returns the first value
+ * found (single scan) or forwards every new value to the plugin (continuous scan).
  */
-public final class BarcodeCaptureActivity extends AppCompatActivity implements BarcodeGraphicTracker.BarcodeUpdateListener, View.OnClickListener {
+public final class BarcodeCaptureActivity extends AppCompatActivity
+        implements BarcodeGraphicTracker.BarcodeUpdateListener, View.OnClickListener {
+
+    private static final String TAG = "BarcodeCaptureActivity";
+
+    // Intent extras (input).
+    static final String EXTRA_CANCEL_TEXT = "cancelButtonText";
+    static final String EXTRA_LINE_COLOR = "lineColor";
+    static final String EXTRA_SHOW_FLASH = "isShowFlashIcon";
+    static final String EXTRA_SCAN_MODE = "scanMode";
+    static final String EXTRA_CONTINUOUS = "isContinuousScan";
+
+    // Intent extras (output).
+    static final String EXTRA_BARCODE = "barcode";
+
+    // Result codes.
+    static final int RESULT_PERMISSION_DENIED = Activity.RESULT_FIRST_USER + 1;
+    static final int RESULT_CAMERA_UNAVAILABLE = Activity.RESULT_FIRST_USER + 2;
 
     // intent request code to handle updating play services if needed.
     private static final int RC_HANDLE_GMS = 9001;
 
     // permission request codes need to be < 256
     private static final int RC_HANDLE_CAMERA_PERM = 2;
-
-    // constants used to pass extra data in the intent
-    public static final String BarcodeObject = "Barcode";
 
     private CameraSource mCameraSource;
     private CameraSourcePreview mPreview;
@@ -83,9 +94,10 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
     private GestureDetector gestureDetector;
 
     private ImageView imgViewBarcodeCaptureUseFlash;
-    private ImageView imgViewSwitchCamera;
 
-    public static int SCAN_MODE = SCAN_MODE_ENUM.QR.ordinal();
+    private boolean isContinuousScan;
+    /** Guards against delivering more than one result / close event. */
+    private boolean resultDelivered;
 
     public enum SCAN_MODE_ENUM {
         QR,
@@ -106,16 +118,17 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
     @Override
     public void onCreate(Bundle icicle) {
         super.onCreate(icicle);
-        try {
-            setContentView(R.layout.barcode_capture);
+        setContentView(R.layout.barcode_capture);
 
-            String buttonText = "";
-            try {
-                    buttonText = (String) getIntent().getStringExtra("cancelButtonText");
-        } catch (Exception e) {
-            buttonText = "Cancel";
-            Log.e("BCActivity:onCreate()", "onCreate: " + e.getLocalizedMessage());
+        Intent intent = getIntent();
+        isContinuousScan = intent.getBooleanExtra(EXTRA_CONTINUOUS, false);
+
+        String buttonText = intent.getStringExtra(EXTRA_CANCEL_TEXT);
+        if (buttonText == null || buttonText.trim().isEmpty()) {
+            buttonText = FlutterBarcodeScannerPlugin.DEFAULT_CANCEL_TEXT;
         }
+
+        applySystemBarInsets(findViewById(R.id.topLayout));
 
         Button btnBarcodeCaptureCancel = findViewById(R.id.btnBarcodeCaptureCancel);
         btnBarcodeCaptureCancel.setText(buttonText);
@@ -123,32 +136,51 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
 
         imgViewBarcodeCaptureUseFlash = findViewById(R.id.imgViewBarcodeCaptureUseFlash);
         imgViewBarcodeCaptureUseFlash.setOnClickListener(this);
-        imgViewBarcodeCaptureUseFlash.setVisibility(FlutterBarcodeScannerPlugin.isShowFlashIcon ? View.VISIBLE : View.GONE);
+        boolean showFlash = intent.getBooleanExtra(EXTRA_SHOW_FLASH, false)
+                && getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH);
+        imgViewBarcodeCaptureUseFlash.setVisibility(showFlash ? View.VISIBLE : View.GONE);
 
-        imgViewSwitchCamera = findViewById(R.id.imgViewSwitchCamera);
+        ImageView imgViewSwitchCamera = findViewById(R.id.imgViewSwitchCamera);
         imgViewSwitchCamera.setOnClickListener(this);
 
         mPreview = findViewById(R.id.preview);
         mGraphicOverlay = findViewById(R.id.graphicOverlay);
+        mGraphicOverlay.configure(
+                parseColor(intent.getStringExtra(EXTRA_LINE_COLOR)),
+                intent.getIntExtra(EXTRA_SCAN_MODE, SCAN_MODE_ENUM.QR.ordinal()) != SCAN_MODE_ENUM.BARCODE.ordinal());
 
-        // read parameters from the intent used to launch the activity.
-        boolean autoFocus = true;
-        boolean useFlash = false;
+        gestureDetector = new GestureDetector(this, new CaptureGestureListener());
+        scaleGestureDetector = new ScaleGestureDetector(this, new ScaleListener());
 
         // Check for the camera permission before accessing the camera.  If the
         // permission is not granted yet, request permission.
         int rc = ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA);
-            if (rc == PackageManager.PERMISSION_GRANTED) {
-                createCameraSource(autoFocus, useFlash, CameraSource.CAMERA_FACING_BACK);
-            } else {
-                requestCameraPermission();
-            }
-
-            gestureDetector = new GestureDetector(this, new CaptureGestureListener());
-            scaleGestureDetector = new ScaleGestureDetector(this, new ScaleListener());
-
-        } catch (Exception e) {
+        if (rc == PackageManager.PERMISSION_GRANTED) {
+            createCameraSource(true, false, CameraSource.CAMERA_FACING_BACK);
+        } else {
+            requestCameraPermission();
         }
+    }
+
+    /** Keeps the controls clear of the status/navigation bars (edge-to-edge on API 35+). */
+    private static void applySystemBarInsets(View root) {
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+    }
+
+    static int parseColor(String value) {
+        if (value != null) {
+            try {
+                return Color.parseColor(value.trim());
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "Invalid lineColor '" + value + "', using default.");
+            }
+        }
+        return Color.parseColor(FlutterBarcodeScannerPlugin.DEFAULT_LINE_COLOR);
     }
 
     /**
@@ -167,37 +199,27 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
 
         final Activity thisActivity = this;
 
-        View.OnClickListener listener = new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                ActivityCompat.requestPermissions(thisActivity, permissions,
-                        RC_HANDLE_CAMERA_PERM);
-            }
-        };
+        View.OnClickListener listener = view -> ActivityCompat.requestPermissions(thisActivity, permissions,
+                RC_HANDLE_CAMERA_PERM);
 
         findViewById(R.id.topLayout).setOnClickListener(listener);
         Snackbar.make(mGraphicOverlay, R.string.permission_camera_rationale,
-                Snackbar.LENGTH_INDEFINITE)
+                        Snackbar.LENGTH_INDEFINITE)
                 .setAction(R.string.ok, listener)
                 .show();
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        boolean b = scaleGestureDetector.onTouchEvent(e);
-
-        boolean c = gestureDetector.onTouchEvent(e);
-
+        boolean b = scaleGestureDetector != null && scaleGestureDetector.onTouchEvent(e);
+        boolean c = gestureDetector != null && gestureDetector.onTouchEvent(e);
         return b || c || super.onTouchEvent(e);
     }
 
     /**
-     * Creates and starts the camera.  Note that this uses a higher resolution in comparison
+     * Creates the camera. Note that this uses a higher resolution in comparison
      * to other detection examples to enable the barcode detector to detect small barcodes
      * at long distances.
-     * <p>
-     * Suppressing InlinedApi since there is a check that the minimum version is met before using
-     * the constant.
      */
     @SuppressLint("InlinedApi")
     private void createCameraSource(boolean autoFocus, boolean useFlash, int cameraFacing) {
@@ -223,20 +245,12 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
             }
         }
 
-        // Creates and starts the camera.  Note that this uses a higher resolution in comparison
-        // to other detection examples to enable the barcode detector to detect small barcodes
-        // at long distances.
-        CameraSource.Builder builder = new CameraSource.Builder(getApplicationContext(), barcodeDetector)
+        CameraSource.Builder builder = new CameraSource.Builder(context, barcodeDetector)
                 .setFacing(cameraFacing)
                 .setRequestedPreviewSize(1600, 1024)
                 .setRequestedFps(30.0f)
-                .setFlashMode(useFlash ? Camera.Parameters.FLASH_MODE_TORCH : null);
-
-        // make sure that auto focus is an available option
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH) {
-            builder = builder.setFocusMode(
-                    autoFocus ? Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE : null);
-        }
+                .setFlashMode(useFlash ? Camera.Parameters.FLASH_MODE_TORCH : null)
+                .setFocusMode(autoFocus ? Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE : null);
 
         // Stop & release current camera source before creating a new one.
         if (mCameraSource != null) {
@@ -276,24 +290,13 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
         if (mPreview != null) {
             mPreview.release();
         }
+        // Back button, cancel button or system finishing the screen: tell continuous listeners
+        // that the scanner is closed. Not triggered by configuration changes.
+        if (isFinishing()) {
+            notifyContinuousClosed();
+        }
     }
 
-    /**
-     * Callback for the result from requesting permissions. This method
-     * is invoked for every call on {@link #requestPermissions(String[], int)}.
-     * <p>
-     * <strong>Note:</strong> It is possible that the permissions request interaction
-     * with the user is interrupted. In this case you will receive empty permissions
-     * and results arrays which should be treated as a cancellation.
-     * </p>
-     *
-     * @param requestCode  The request code passed in {@link #requestPermissions(String[], int)}.
-     * @param permissions  The requested permissions. Never null.
-     * @param grantResults The grant results for the corresponding permissions
-     *                     which is either {@link PackageManager#PERMISSION_GRANTED}
-     *                     or {@link PackageManager#PERMISSION_DENIED}. Never null.
-     * @see #requestPermissions(String[], int)
-     */
     @Override
     public void onRequestPermissionsResult(int requestCode,
                                            @NonNull String[] permissions,
@@ -304,24 +307,36 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
         }
 
         if (grantResults.length != 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            // we have permission, so create the camerasource
-            boolean autoFocus = true;
-            boolean useFlash = false;
-            createCameraSource(autoFocus, useFlash, CameraSource.CAMERA_FACING_BACK);
+            // we have permission, so create the camerasource. onResume() will start it.
+            createCameraSource(true, false, CameraSource.CAMERA_FACING_BACK);
             return;
         }
 
-        DialogInterface.OnClickListener listener = new DialogInterface.OnClickListener() {
-            public void onClick(DialogInterface dialog, int id) {
-                finish();
-            }
-        };
+        DialogInterface.OnClickListener listener = (dialog, id) -> finishWithPermissionDenied();
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("Allow permissions")
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.permission_required_title)
                 .setMessage(R.string.no_camera_permission)
                 .setPositiveButton(R.string.ok, listener)
+                .setOnCancelListener(dialog -> finishWithPermissionDenied())
                 .show();
+    }
+
+    private void finishWithPermissionDenied() {
+        finishWithError(RESULT_PERMISSION_DENIED, FlutterBarcodeScannerPlugin.ERROR_PERMISSION_DENIED,
+                "Camera permission was denied.");
+    }
+
+    private void finishWithError(int resultCode, String errorCode, String message) {
+        if (isContinuousScan) {
+            if (!resultDelivered) {
+                resultDelivered = true;
+                FlutterBarcodeScannerPlugin.onBarcodeScanError(errorCode, message);
+            }
+        } else {
+            setResult(resultCode);
+        }
+        finish();
     }
 
     /**
@@ -335,18 +350,22 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
                 getApplicationContext());
         if (code != ConnectionResult.SUCCESS) {
             Dialog dlg = GoogleApiAvailability.getInstance().getErrorDialog(this, code, RC_HANDLE_GMS);
-            dlg.show();
+            if (dlg != null) {
+                dlg.show();
+            }
         }
 
         if (mCameraSource != null) {
             try {
                 mPreview.start(mCameraSource, mGraphicOverlay);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                Log.e(TAG, "Unable to start camera source.", e);
                 mCameraSource.release();
                 mCameraSource = null;
+                finishWithError(RESULT_CAMERA_UNAVAILABLE, FlutterBarcodeScannerPlugin.ERROR_CAMERA_UNAVAILABLE,
+                        "The camera could not be started.");
             }
         }
-        System.gc();
     }
 
     /**
@@ -368,6 +387,9 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
         float bestDistance = Float.MAX_VALUE;
         for (BarcodeGraphic graphic : mGraphicOverlay.getGraphics()) {
             Barcode barcode = graphic.getBarcode();
+            if (barcode == null) {
+                continue;
+            }
             if (barcode.getBoundingBox().contains((int) x, (int) y)) {
                 // Exact hit, no need to keep looking.
                 best = barcode;
@@ -383,10 +405,7 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
         }
 
         if (best != null) {
-            Intent data = new Intent();
-            data.putExtra(BarcodeObject, best);
-            setResult(CommonStatusCodes.SUCCESS, data);
-            finish();
+            onBarcodeDetected(best);
             return true;
         }
         return false;
@@ -395,34 +414,41 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
     @Override
     public void onClick(View v) {
         int i = v.getId();
-        if (i == R.id.imgViewBarcodeCaptureUseFlash &&
-                getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) {
-            try {
-                if (flashStatus == USE_FLASH.OFF.ordinal()) {
-                    flashStatus = USE_FLASH.ON.ordinal();
-                    imgViewBarcodeCaptureUseFlash.setImageResource(R.drawable.ic_barcode_flash_on);
-                    turnOnOffFlashLight(true);
-                } else {
-                    flashStatus = USE_FLASH.OFF.ordinal();
-                    imgViewBarcodeCaptureUseFlash.setImageResource(R.drawable.ic_barcode_flash_off);
-                    turnOnOffFlashLight(false);
-                }
-            } catch (Exception e) {
-                Toast.makeText(this, "Unable to turn on flash", Toast.LENGTH_SHORT).show();
-                Log.e("BarcodeCaptureActivity", "FlashOnFailure: " + e.getLocalizedMessage());
-            }
+        if (i == R.id.imgViewBarcodeCaptureUseFlash) {
+            toggleFlash();
         } else if (i == R.id.btnBarcodeCaptureCancel) {
-            Barcode barcode = new Barcode();
-            barcode.rawValue = "-1";
-            barcode.displayValue = "-1";
-            FlutterBarcodeScannerPlugin.onBarcodeScanReceiver(barcode);
+            // RESULT_CANCELED is the default result; continuous listeners are notified in onDestroy.
             finish();
-        } else if (i == R.id.imgViewSwitchCamera) {
+        } else if (i == R.id.imgViewSwitchCamera && mCameraSource != null) {
             int currentFacing = mCameraSource.getCameraFacing();
             boolean autoFocus = mCameraSource.getFocusMode() != null;
             boolean useFlash = flashStatus == USE_FLASH.ON.ordinal();
+            mPreview.stop();
             createCameraSource(autoFocus, useFlash, getInverseCameraFacing(currentFacing));
             startCameraSource();
+        }
+    }
+
+    private void toggleFlash() {
+        if (mCameraSource == null
+                || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) {
+            Toast.makeText(this, R.string.flash_unavailable, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean turnOn = flashStatus == USE_FLASH.OFF.ordinal();
+        try {
+            boolean applied = mCameraSource.setFlashMode(
+                    turnOn ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF);
+            if (!applied) {
+                Toast.makeText(this, R.string.flash_unavailable, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            flashStatus = turnOn ? USE_FLASH.ON.ordinal() : USE_FLASH.OFF.ordinal();
+            imgViewBarcodeCaptureUseFlash.setImageResource(
+                    turnOn ? R.drawable.ic_barcode_flash_on : R.drawable.ic_barcode_flash_off);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Unable to toggle flash", e);
+            Toast.makeText(this, R.string.flash_unavailable, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -439,98 +465,61 @@ public final class BarcodeCaptureActivity extends AppCompatActivity implements B
         return CameraSource.CAMERA_FACING_BACK;
     }
 
-    /**
-     * Turn on and off flash light based on flag
-     *
-     * @param isFlashToBeTurnOn
-     */
-    private void turnOnOffFlashLight(boolean isFlashToBeTurnOn) {
-        try {
-            if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)) {
-                String flashMode = "";
-                flashMode = isFlashToBeTurnOn ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF;
-
-                mCameraSource.setFlashMode(flashMode);
-            } else {
-                Toast.makeText(getBaseContext(), "Unable to access flashlight as flashlight not available", Toast.LENGTH_SHORT).show();
-            }
-        } catch (Exception e) {
-            Toast.makeText(getBaseContext(), "Unable to access flashlight.", Toast.LENGTH_SHORT).show();
-        }
-    }
-
     private class CaptureGestureListener extends GestureDetector.SimpleOnGestureListener {
         @Override
-        public boolean onSingleTapConfirmed(MotionEvent e) {
+        public boolean onSingleTapConfirmed(@NonNull MotionEvent e) {
             return onTap(e.getRawX(), e.getRawY()) || super.onSingleTapConfirmed(e);
         }
     }
 
     private class ScaleListener implements ScaleGestureDetector.OnScaleGestureListener {
 
-        /**
-         * Responds to scaling events for a gesture in progress.
-         * Reported by pointer motion.
-         *
-         * @param detector The detector reporting the event - use this to
-         *                 retrieve extended info about event state.
-         * @return Whether or not the detector should consider this event
-         * as handled. If an event was not handled, the detector
-         * will continue to accumulate movement until an event is
-         * handled. This can be useful if an application, for example,
-         * only wants to update scaling factors if the change is
-         * greater than 0.01.
-         */
         @Override
-        public boolean onScale(ScaleGestureDetector detector) {
+        public boolean onScale(@NonNull ScaleGestureDetector detector) {
             return false;
         }
 
-        /**
-         * Responds to the beginning of a scaling gesture. Reported by
-         * new pointers going down.
-         *
-         * @param detector The detector reporting the event - use this to
-         *                 retrieve extended info about event state.
-         * @return Whether or not the detector should continue recognizing
-         * this gesture. For example, if a gesture is beginning
-         * with a focal point outside of a region where it makes
-         * sense, onScaleBegin() may return false to ignore the
-         * rest of the gesture.
-         */
         @Override
-        public boolean onScaleBegin(ScaleGestureDetector detector) {
+        public boolean onScaleBegin(@NonNull ScaleGestureDetector detector) {
             return true;
         }
 
-        /**
-         * Responds to the end of a scale gesture. Reported by existing
-         * pointers going up.
-         * <p/>
-         * Once a scale has ended, {@link ScaleGestureDetector#getFocusX()}
-         * and {@link ScaleGestureDetector#getFocusY()} will return focal point
-         * of the pointers remaining on the screen.
-         *
-         * @param detector The detector reporting the event - use this to
-         *                 retrieve extended info about event state.
-         */
         @Override
-        public void onScaleEnd(ScaleGestureDetector detector) {
-            mCameraSource.doZoom(detector.getScaleFactor());
+        public void onScaleEnd(@NonNull ScaleGestureDetector detector) {
+            if (mCameraSource != null) {
+                mCameraSource.doZoom(detector.getScaleFactor());
+            }
         }
     }
 
+    /**
+     * Called by the tracker (detector thread) or by a tap (UI thread) when a barcode is found.
+     */
     @Override
-    public void onBarcodeDetected(Barcode barcode) {
-        if (null != barcode) {
-            if (FlutterBarcodeScannerPlugin.isContinuousScan) {
-                FlutterBarcodeScannerPlugin.onBarcodeScanReceiver(barcode);
-            } else {
-                Intent data = new Intent();
-                data.putExtra(BarcodeObject, barcode);
-                setResult(CommonStatusCodes.SUCCESS, data);
-                finish();
+    public void onBarcodeDetected(final Barcode barcode) {
+        if (barcode == null || barcode.rawValue == null || barcode.rawValue.isEmpty()) {
+            return;
+        }
+        if (isContinuousScan) {
+            FlutterBarcodeScannerPlugin.onBarcodeScanReceiver(barcode.rawValue);
+            return;
+        }
+        runOnUiThread(() -> {
+            if (resultDelivered || isFinishing()) {
+                return;
             }
+            resultDelivered = true;
+            Intent data = new Intent();
+            data.putExtra(EXTRA_BARCODE, barcode.rawValue);
+            setResult(Activity.RESULT_OK, data);
+            finish();
+        });
+    }
+
+    private void notifyContinuousClosed() {
+        if (isContinuousScan && !resultDelivered) {
+            resultDelivered = true;
+            FlutterBarcodeScannerPlugin.onBarcodeScanReceiver(FlutterBarcodeScannerPlugin.CANCEL_VALUE);
         }
     }
 }

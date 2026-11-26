@@ -1,0 +1,18 @@
+# A .pubignore replaces .gitignore for `dart pub publish`, so the relevant
+# .gitignore rules are repeated here.
+.dart_tool/
+.packages
+build/
+pubspec.lock
+doc/api/
+.env*
+.flutter-plugins
+.flutter-plugins-dependencies
+.fvm/
+
+# Local tooling files that should not be published.
+*.iml
+.idea/
+.vscode/
+.fvmrc
+.DS_Store

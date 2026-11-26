@@ -26,8 +26,6 @@ import android.util.AttributeSet;
 import android.view.View;
 
 
-import com.qztech.flutter_barcode_scanner_plugin.BarcodeCaptureActivity;
-import com.qztech.flutter_barcode_scanner_plugin.FlutterBarcodeScannerPlugin;
 import com.qztech.flutter_barcode_scanner_plugin.constants.AppConstants;
 import com.qztech.flutter_barcode_scanner_plugin.utils.AppUtil;
 
@@ -90,15 +88,29 @@ public class GraphicOverlay<T extends GraphicOverlay.Graphic> extends View {
         super(context, attrs);
 
         rectWidth = AppConstants.BARCODE_RECT_WIDTH;
-        rectHeight = BarcodeCaptureActivity.SCAN_MODE == BarcodeCaptureActivity.SCAN_MODE_ENUM.QR.ordinal()
-                ? AppConstants.BARCODE_RECT_HEIGHT : (int) (AppConstants.BARCODE_RECT_HEIGHT / 1.5);
-
-        lineColor = Color.parseColor(FlutterBarcodeScannerPlugin.lineColor);
+        rectHeight = AppConstants.BARCODE_RECT_HEIGHT;
+        lineColor = Color.parseColor(AppConstants.BARCODE_LINE_COLOR);
 
         lineWidth = AppConstants.BARCODE_LINE_WIDTH;
         frames = AppConstants.BARCODE_FRAMES;
     }
 
+
+    /**
+     * Configures the scan window.
+     *
+     * @param lineColor color of the animated scan line
+     * @param isQrMode  true for a square window (QR), false for a wider, shorter window (barcodes)
+     */
+    public void configure(int lineColor, boolean isQrMode) {
+        this.lineColor = lineColor;
+        this.rectHeight = isQrMode
+                ? AppConstants.BARCODE_RECT_HEIGHT : (int) (AppConstants.BARCODE_RECT_HEIGHT / 1.5);
+        if (getWidth() > 0 && getHeight() > 0) {
+            onSizeChanged(getWidth(), getHeight(), getWidth(), getHeight());
+        }
+        invalidate();
+    }
 
     public void clear() {
         synchronized (mLock) {

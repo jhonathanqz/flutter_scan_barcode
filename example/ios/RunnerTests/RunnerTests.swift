@@ -2,8 +2,10 @@ import Flutter
 import UIKit
 import XCTest
 
+// If your plugin has been explicitly set to "type: .dynamic" in the Package.swift,
+// you will need to add your plugin as a dependency of RunnerTests within Xcode.
 
-@testable import flutter_barcode_scan
+@testable import flutter_scan_barcode
 
 // This demonstrates a simple unit test of the Swift portion of this plugin's implementation.
 //
@@ -12,7 +14,7 @@ import XCTest
 class RunnerTests: XCTestCase {
 
   func testGetPlatformVersion() {
-    let plugin = FlutterBarcodeScanPlugin()
+    let plugin = FlutterScanBarcodePlugin()
 
     let call = FlutterMethodCall(methodName: "getPlatformVersion", arguments: [])
 

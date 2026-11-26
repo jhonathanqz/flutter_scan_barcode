@@ -1,13 +1,21 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-  package="com.qztech.flutter_barcode_scanner_plugin">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" />
-    <uses-permission android:name="android.permission.FLASHLIGHT" />
-    <application
-        android:largeHeap="true"
-        android:theme="@style/Theme.AppCompat.NoActionBar">
-        <activity android:name="com.qztech.flutter_barcode_scanner_plugin.BarcodeCaptureActivity" />
+
+    <!-- The scanner works with any camera (front or back) and the app stays installable on
+         devices without one; the scan call reports an error instead. -->
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.flash"
+        android:required="false" />
+
+    <application>
+        <activity
+            android:name="com.qztech.flutter_barcode_scanner_plugin.BarcodeCaptureActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
     </application>
 
 </manifest>
